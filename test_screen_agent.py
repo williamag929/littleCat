@@ -13,13 +13,14 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
 
-from arcade import ArcadeSession, cat_aim_error  # noqa: E402
+from arcade import ArcadeSession, choose_style, hit_joy  # noqa: E402
+from minigames.blocks import LEVELS, Blocks  # noqa: E402
 from minigames.pong import Pong  # noqa: E402
 from screen_agent.actuator import KeyActuator  # noqa: E402
 from screen_agent.agent import list_profiles, load_profile, profile_from_poc  # noqa: E402
 from screen_agent.bench import run  # noqa: E402
 from screen_agent.perception import Detector  # noqa: E402
-from screen_agent.policy import (ChaseBallPolicy, ImitationPolicy, PredictivePolicy, fold,  # noqa: E402
+from screen_agent.policy import (ChaseBallPolicy, ImitationPolicy, LearnedAimPolicy, PredictivePolicy, fold,  # noqa: E402
                                  predict_landing_x)
 from screen_agent.state import TrackedState  # noqa: E402
 
@@ -173,12 +174,62 @@ def test_imitation_learns_a_teachers_style():
 
 
 # ---------------------------------------------------------------- the cat's arcade
-def test_cat_gets_better_with_practice():
-    assert cat_aim_error(0) > cat_aim_error(5) > cat_aim_error(50) >= 0.18
+def _play(learner, seed, mode="cat", player=None):
+    s = ArcadeSession(mode, learner=learner, seed=seed)
+    while not s.over and s.time < 120:
+        p = s.pong
+        s.step(1 / 60, player.act(TrackedState(p.ball_x, p.ball_y, p.vx, p.vy, p.paddle_x, 320, 240, 222, 48, 6,
+                                               visible=p.serve_delay <= 0)) if player else 0)
+    return s.pong.hits
+
+
+def test_cat_learns_from_its_own_hits_and_misses():
+    first, later = [], []
+    for cat in range(6):
+        learner = LearnedAimPolicy()
+        hits = [_play(learner, cat * 100 + g) for g in range(12)]
+        first += hits[:2]
+        later += hits[-3:]
+    assert sum(later) / len(later) > 5 * max(1, sum(first) / len(first)), (first, later)
+
+
+def test_watching_you_is_a_head_start():
+    taught, alone = [], []
+    for cat in range(6):
+        learner = LearnedAimPolicy()
+        for g in range(3):
+            _play(learner, 500 + cat * 10 + g, "you", PredictivePolicy(error=0.2, rng=random.Random(cat)))
+        taught.append(_play(learner, cat))
+        alone.append(_play(LearnedAimPolicy(), cat))
+    assert sum(taught) > 3 * sum(alone), (taught, alone)
+
+
+def test_skill_survives_save_and_load():
+    learner = LearnedAimPolicy()
+    _play(learner, 1)
+    path = os.path.join(tempfile.mkdtemp(), "arcade", "cat_skill.json")
+    learner.save(path)
+    again = LearnedAimPolicy.load(path)
+    assert again.balls == learner.balls > 0 and again.scores == learner.scores
+    assert abs(again.belief - learner.belief).max() < 1e-3
+    with open(path, "w") as f:
+        f.write("broken")
+    assert LearnedAimPolicy.load(path).balls == 0
+
+
+def test_keeps_the_style_that_earns_more_hits():
+    rng = random.Random(1)
+    assert choose_style({}, False, rng) == "own" and choose_style({}, True, rng) == "yours"
+    picks = [choose_style({"own": 40, "yours": 8}, True, rng) for _ in range(200)]
+    assert 0.7 < picks.count("own") / 200 < 0.9     # your lessons are not a ceiling, but it still tries them
+
+
+def test_every_hit_is_rewarded():
+    assert hit_joy(1) > hit_joy(50) > 0
 
 
 def test_watch_me_play_session_ends_after_three_lives():
-    s = ArcadeSession("cat", games_played=0, seed=2)
+    s = ArcadeSession("cat", seed=2)
     events = []
     for _ in range(60 * 60 * 10):
         events += s.step(1 / 60)
@@ -206,6 +257,24 @@ def test_teach_me_records_and_cat_then_plays_like_you():
     assert style.games_recorded == 3 and style.trained
     s = ArcadeSession("cat", imitation=style, seed=11)
     assert s.style == "yours"
+
+
+def test_every_level_has_its_own_shape_and_can_be_cleared():
+    assert len({rows for _name, rows in LEVELS}) == len(LEVELS) >= 6
+    for level in range(1, len(LEVELS) + 1):
+        game = Blocks(seed=level, level=level)
+        assert game.blocks and all(game.block_rect(c)[3] < 130 for c in game.blocks)
+        rng = random.Random(level)
+        offset = 0.0
+        for _ in range(60 * 60 * 10):              # a perfect player hitting with random parts of the paddle
+            game.paddle_x = min(max(game.ball_x + offset, 24), 320 - 24)
+            events = game.step(1 / 60, 0)
+            if "hit" in events:
+                offset = rng.uniform(-22, 22)
+            if "level" in events:
+                break
+        assert game.level == level + 1, f"level {level} ({LEVELS[level - 1][0]}) left {len(game.blocks)} blocks"
+    assert Blocks(level=len(LEVELS) + 1).shape == LEVELS[0][0]      # then the shapes start over
 
 
 # ---------------------------------------------------------------- profiles

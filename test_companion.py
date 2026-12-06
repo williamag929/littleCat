@@ -271,6 +271,84 @@ def test_game_taps_paws_while_you_type():
     assert g.cat.time_together > 3
 
 
+def test_status_card_opens_on_double_click_not_on_hover():
+    game, g, inp, clock = _headless_game()
+    pygame = game.pygame
+
+    def click(wait_ms=0, dx=0):
+        pos = (int(g.display.cat_x) + dx, int(g.display.cat_y))
+        if wait_ms:
+            pygame.time.wait(wait_ms)
+        for kind in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
+            pygame.event.post(pygame.event.Event(kind, button=1, pos=pos))
+        g.handle_input()
+
+    g.mouse_seen, g.mouse_pos = True, (g.display.cat_x, g.display.cat_y)
+    for _ in range(2 * FPS):
+        g.mouse_pos = (g.display.cat_x, g.display.cat_y)
+        _step(g, clock)
+    assert g.hover_time > 1 and g.status_card_timer == 0, "hovering must not open the card"
+
+    click()
+    assert g.status_card_timer == 0, "one click is not enough"
+    click(wait_ms=game.DOUBLE_CLICK_MS + 50)
+    assert g.status_card_timer == 0, "two slow clicks are not a double click"
+    click()
+    assert g.status_card_timer > 0
+    click()
+    click()
+    assert g.status_card_timer == 0, "double click again closes it"
+    click()
+    click()
+    for _ in range(int(game.STATUS_CARD_SECONDS * FPS) + 2):
+        _step(g, clock)
+    assert g.status_card_timer == 0, "closes by itself"
+
+
+def test_pong_hits_make_the_cat_happier_as_they_happen():
+    game, g, inp, clock = _headless_game()
+    g.cat.energy, g.cat.hunger, g.cat.happiness = 90, 10, 30
+    g.start_arcade("cat")
+    session, rewarded = g.arcade, 0
+    for _ in range(120 * FPS):
+        hits, before = session.pong.hits, g.cat.happiness
+        g.update_arcade(DT)
+        if session.pong.hits > hits:
+            rewarded += 1
+            assert g.cat.happiness > before or before == 100
+        assert g.cat.happiness >= before, "misses never hurt"
+        if not g.arcade:
+            break
+    assert g.arcade is None and rewarded == session.pong.hits
+    assert os.path.exists(g._arcade_skill_path())
+    g.start_arcade("cat")
+    assert g.arcade.learner.balls == session.learner.balls > 0, "it remembers what it learned"
+
+
+def test_clearing_the_blocks_levels_up_and_is_remembered():
+    game, g, inp, clock = _headless_game()
+    g.cat.energy, g.cat.hunger, g.cat.happiness = 50, 50, 30
+    g.start_arcade("cat")
+    p = g.arcade.pong
+    first = p.shape
+    for kind in ("fish", "yarn"):                  # prizes right above the paddle
+        p.falling.append([kind, p.paddle_x, 215.0])
+    for _ in range(FPS // 2):
+        g.update_arcade(DT)
+    assert g.cat.hunger == 45 and g.cat.energy == 54 and p.prizes_caught == 2
+    cell = sorted(p.blocks)[0]
+    p.blocks = {cell: None}                        # one block left, ball about to touch it
+    x1, y1, x2, y2 = p.block_rect(cell)
+    p.serve_delay, p.ball_x, p.ball_y, p.vx, p.vy = 0, (x1 + x2) / 2, y2 + 5, 0.0, -190.0
+    for _ in range(5):
+        g.update_arcade(DT)
+    assert p.level == 2 and p.shape != first and p.blocks
+    assert any(e["title"] == "Blocks level" for e in g.cat.album)
+    g.stop_arcade()
+    g.start_arcade("cat")
+    assert g.arcade.pong.level == 2, "the next game starts at the level it reached"
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     failed = 0

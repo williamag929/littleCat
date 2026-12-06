@@ -7,6 +7,8 @@ policy.py - how the paddle decides where to go.
                       human-like aiming mistake so the cat can miss sometimes
 * ImitationPolicy     learns YOUR style from recorded (state, key) pairs with
                       a small softmax regression (numpy only)
+* LearnedAimPolicy    starts clueless and learns where the ball lands from its
+                      own hits and misses (and from watching yours)
 """
 
 from __future__ import annotations
@@ -31,6 +33,19 @@ def fold(x: float, lo: float, hi: float) -> float:
         return lo
     m = (x - lo) % (2 * span)
     return lo + (m if m <= span else 2 * span - m)
+
+
+def straight_landing(s: TrackedState) -> Optional[float]:
+    """Where the ball would cross the paddle line if there were no side walls.
+
+    0..1 is the board; outside means it will bounce first. None if unknown.
+    """
+    r = s.ball_size / 2
+    line = s.paddle_y - r
+    if abs(s.vy) < 1:
+        return None
+    t = (line - s.ball_y) / s.vy if s.vy > 0 else (s.ball_y - r + line - r) / -s.vy
+    return None if t < 0 else (s.ball_x + s.vx * t - r) / (s.width - 2 * r)
 
 
 def predict_landing_x(s: TrackedState) -> Optional[float]:
@@ -182,4 +197,112 @@ class ImitationPolicy:
                 p.games_recorded = int(data.get("games_recorded", 0))
             except Exception:
                 pass
+        return p
+
+
+# ---------------------------------------------------------------- learning by playing
+class LearnedAimPolicy:
+    """Learns where to wait for the ball, one ball at a time.
+
+    Nobody tells it about wall bounces. For each kind of shot (a knot on the
+    straight_landing axis) it keeps a belief of where the ball ends up and how
+    confident it is:
+      * the belief moves towards where the ball really landed
+      * a hit (+1) raises the confidence, a miss (-1) lowers it a little (much
+        less than a hit raises it, or a beginner would only ever get shakier)
+    Low confidence means shaky paws, so it plays better only where it earned it.
+    """
+    name = "learned"
+    LO, HI, KNOTS = -2.5, 3.5, 25
+    MIN_FRAMES = 6        # right after a bounce the measured speed still mixes before and after
+    LEARN = 0.22          # how far one ball moves the belief
+    GAIN, LOSS = 0.10, 0.03   # how far a hit / a miss moves the confidence
+    SHAKY, STEADY = 0.6, 0.15   # aiming mistake (paddle widths) at confidence 0 and 1
+
+    def __init__(self, rng: Optional[random.Random] = None, deadzone: float = 4.0):
+        self.rng = rng or random.Random()
+        self.deadzone = deadzone
+        # Kitten instinct: lean towards where the ball is heading, no idea about walls
+        heading = np.clip(np.linspace(self.LO, self.HI, self.KNOTS), 0, 1)
+        self.belief = 0.5 + 0.6 * (heading - 0.5)
+        self.confidence = np.zeros(self.KNOTS)
+        self.balls = 0
+        self.scores = {}                          # style -> average hits per game (see arcade.py)
+        self.new_ball()
+
+    def new_ball(self):
+        self._stretches: List[list] = []          # [landing guess, frames seen] per straight stretch
+        self._direction = None
+        self._noise = self.rng.gauss(0, 1)
+
+    def _knots(self, z: float) -> Tuple[int, float]:
+        pos = (min(max(z, self.LO), self.HI) - self.LO) / (self.HI - self.LO) * (self.KNOTS - 1)
+        i = min(int(pos), self.KNOTS - 2)
+        return i, pos - i
+
+    def _read(self, table: np.ndarray, z: float) -> float:
+        i, f = self._knots(z)
+        return float(table[i] * (1 - f) + table[i + 1] * f)
+
+    def watch(self, s: TrackedState):
+        """Remember the shot while the ball flies (also while someone else plays)."""
+        z = straight_landing(s) if s.visible else None
+        if z is None:
+            return
+        direction = (s.vx > 0, s.vy > 0)
+        if direction != self._direction:
+            self._stretches.append([z, 1])
+            self._direction = direction
+        elif self._stretches[-1][1] < self.MIN_FRAMES:   # then keep it: the frame at the next bounce is bad too
+            self._stretches[-1] = [z, self._stretches[-1][1] + 1]
+
+    def learn(self, landing: float, reward: float):
+        """The ball reached the paddle line at `landing` (0..1). reward: +1 hit, -1 miss."""
+        for z, frames in self._stretches:
+            if frames < self.MIN_FRAMES:
+                continue
+            i, f = self._knots(z)
+            error = landing - self._read(self.belief, z)
+            goal, rate = (1.0, self.GAIN) if reward > 0 else (0.0, self.LOSS)
+            learn = self.LEARN * (1 - 0.9 * self._read(self.confidence, z))   # mastered shots barely change
+            for k, w in ((i, 1 - f), (i + 1, f)):
+                self.belief[k] += learn * 2 * w * error
+                self.confidence[k] += rate * abs(reward) * w * (goal - self.confidence[k])
+        self.balls += 1
+        self.new_ball()
+
+    def act(self, s: TrackedState) -> int:
+        if not s.visible:
+            return steer(s.width / 2, s.paddle_x, self.deadzone * 3)
+        z = straight_landing(s)
+        if z is None:
+            return STAY
+        r = s.ball_size / 2
+        target = r + self._read(self.belief, z) * (s.width - 2 * r)
+        if s.vy <= 0:                                  # ball going away: drift to where it'll come back
+            target = 0.5 * target + 0.5 * s.width / 2
+        sloppy = self.SHAKY + (self.STEADY - self.SHAKY) * self._read(self.confidence, z)
+        return steer(target + self._noise * sloppy * s.paddle_w, s.paddle_x, self.deadzone)
+
+    # persistence --------------------------------------------------------
+    def save(self, path: str):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"schema": "littlecat.learned_aim/v1", "belief": self.belief.round(4).tolist(),
+                       "confidence": self.confidence.round(4).tolist(), "balls": self.balls,
+                       "scores": self.scores}, f)
+
+    @classmethod
+    def load(cls, path: str) -> "LearnedAimPolicy":
+        p = cls()
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            belief, confidence = np.array(data["belief"], float), np.array(data["confidence"], float)
+            if belief.shape == confidence.shape == (cls.KNOTS,):
+                p.belief, p.confidence = belief, confidence
+                p.balls = int(data.get("balls", 0))
+                p.scores = {str(k): float(v) for k, v in data.get("scores", {}).items()}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
         return p
