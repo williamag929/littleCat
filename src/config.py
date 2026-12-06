@@ -16,7 +16,8 @@ GAME_SPEED = 0.0025
 SPEECH_DURATION = 3.5          # seconds a line stays on screen
 SPEECH_AMBIENT_COOLDOWN = 25   # min seconds between unsolicited lines (chatter, hints)
 SPEECH_NEED_COOLDOWN = 60      # min seconds between repeating the same need ("snack?")
-HOVER_CARD_DELAY = 0.35        # seconds hovering the cat before the status card shows
+HOVER_GREET_DELAY = 0.35       # seconds hovering the cat before it says hi
+STATUS_CARD_SECONDS = 8        # double-click the cat: how long its status card stays open
 
 # Living on the desktop (Windows; everything turns itself off elsewhere)
 DESKTOP_LIFE = True            # master switch for the features below

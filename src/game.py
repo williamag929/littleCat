@@ -15,11 +15,11 @@ import cat_voice
 import desktop
 from desktop_life import DesktopLife, FEET as CAT_FEET
 from autonomy import REASONS as _REASONS
-from arcade import ArcadeSession
+from arcade import BLOCK_JOY, LEVEL_JOY, PRIZE_EFFECTS, ArcadeSession, hit_joy, practice
 from companion import Companion, format_together
 import collection
 from collection import ACCESSORIES, COATS, DEFAULT_COAT, Visit, VisitorSchedule
-from screen_agent.policy import ImitationPolicy
+from screen_agent.policy import ImitationPolicy, LearnedAimPolicy
 import time
 from datetime import datetime
 from typing import Dict, Optional, Tuple, List
@@ -57,7 +57,9 @@ GAME_SPEED = 0.0025  # In-game hours per frame (overridden by config.py)
 SPEECH_DURATION = 3.5
 SPEECH_AMBIENT_COOLDOWN = 25
 SPEECH_NEED_COOLDOWN = 60
-HOVER_CARD_DELAY = 0.35
+HOVER_GREET_DELAY = 0.35
+STATUS_CARD_SECONDS = 8.0
+DOUBLE_CLICK_MS = 400
 DESKTOP_LIFE = True
 DESKTOP_SETTINGS = {}
 MULTI_MONITOR = True
@@ -75,7 +77,8 @@ try:
     SPEECH_DURATION = getattr(cfg, "SPEECH_DURATION", SPEECH_DURATION)
     SPEECH_AMBIENT_COOLDOWN = getattr(cfg, "SPEECH_AMBIENT_COOLDOWN", SPEECH_AMBIENT_COOLDOWN)
     SPEECH_NEED_COOLDOWN = getattr(cfg, "SPEECH_NEED_COOLDOWN", SPEECH_NEED_COOLDOWN)
-    HOVER_CARD_DELAY = getattr(cfg, "HOVER_CARD_DELAY", HOVER_CARD_DELAY)
+    HOVER_GREET_DELAY = getattr(cfg, "HOVER_GREET_DELAY", HOVER_GREET_DELAY)
+    STATUS_CARD_SECONDS = getattr(cfg, "STATUS_CARD_SECONDS", STATUS_CARD_SECONDS)
     DESKTOP_LIFE = getattr(cfg, "DESKTOP_LIFE", DESKTOP_LIFE)
     DESKTOP_SETTINGS = {
         "perch": getattr(cfg, "PERCH_ON_WINDOWS", True),
@@ -1070,7 +1073,7 @@ class GameDisplay:
         rect.top = max(6, min(rect.top, self.window_height - rect.height - 6))
         return rect
 
-    # One bubble style for everything the cat says or thinks (same card as the hover card)
+    # One bubble style for everything the cat says or thinks (same card as the status card)
     BUBBLE_FILL = (255, 250, 244)
     BUBBLE_BORDER = (235, 170, 150)
     BUBBLE_SHADOW = (120, 100, 95)
@@ -1114,7 +1117,7 @@ class GameDisplay:
         self.screen.blit(soft, (rect.left + 12, rect.top + 7))
 
     def draw_arcade(self, session, rect):
-        """A cosy little arcade cabinet: cream frame (same card style as the bubbles) around the Pong board."""
+        """A cosy little arcade cabinet: cream frame (same card style as the bubbles) around the board."""
         frame = rect.inflate(20, 70).move(0, -5)   # 40 px title row on top, 30 px footer
         self._bubble_card(frame)
         title = "🕹️ watch me play" if session.mode == "cat" else "🎮 teach me · ← →"
@@ -1128,7 +1131,7 @@ class GameDisplay:
             self._arcade_font = pygame.font.Font(None, 30)
         session.pong.render(self.screen, rect, font=self._arcade_font)
         if session.over:
-            msg = self._speech_surface(f"{session.pong.hits} hits · best rally {session.pong.best_rally}",
+            msg = self._speech_surface(f"level {session.pong.level} · {session.pong.blocks_hit} blocks · {session.pong.hits} hits",
                                        self.font_speech)
             box = msg.get_rect(center=rect.center).inflate(24, 14)
             self._bubble_card(box)
@@ -1136,8 +1139,8 @@ class GameDisplay:
         hint = self._speech_surface("esc closes", self.font_speech_small)
         self.screen.blit(hint, (frame.left + 12, frame.bottom - hint.get_height() - 4))
 
-    def draw_hover_card(self, cat_status, health, focus_left=0):
-        """Cute status card next to the cat while the mouse hovers it."""
+    def draw_status_card(self, cat_status, health, focus_left=0):
+        """Cute status card next to the cat (double-click it to show or hide)."""
         if focus_left > 0:
             footer = f"🎯 focus · {int(focus_left // 60) + 1} min left"
         elif cat_status.get('time_together', 0) >= 60:
@@ -1512,6 +1515,13 @@ class GameDisplay:
                 self.blit_cat(banks, pose, idx, vx, vy, facing)
         self.draw_cat(current_action, cat_status['mood'], cat_status['hunger'], jump_progress)
         if visual_state:
+            if visual_state.get("joy"):        # a heart floats up next to the cat for every hit
+                rise = int((0.6 - visual_state["joy"]) * 50)
+                left, top = int(self.cat_x) + 46, int(self.cat_y) - 18 - rise
+                for row, line in enumerate((".##.##.", "#######", "#######", ".#####.", "..###..", "...#...")):
+                    for col, dot in enumerate(line):   # opaque pixels: no halo over the color key
+                        if dot == "#":
+                            self.screen.fill((240, 90, 120), (left + col * 3, top + row * 3, 3, 3))
             if visual_state.get("toy"):
                 self.draw_toy(visual_state["toy"], (self.cat_x + 70, self.cat_y + 42))
             if visual_state.get("food_level", 0) > 0:
@@ -1530,15 +1540,15 @@ class GameDisplay:
             for text, pos in overlay_labels:
                 self.draw_label(text, pos)
 
-        # The cat's single voice: speech bubble > thought bubble; hover card on mouse-over
+        # The cat's single voice: speech bubble > thought bubble; status card on double-click
         if visual_state:
             if visual_state.get("album"):
                 self.draw_album_card(cat_status['name'], visual_state["album"])
-            elif visual_state.get("hover_card"):
-                self.draw_hover_card(cat_status, visual_state.get("health", 0), visual_state.get("focus_left", 0))
+            elif visual_state.get("status_card"):
+                self.draw_status_card(cat_status, visual_state.get("health", 0), visual_state.get("focus_left", 0))
             if visual_state.get("speech"):
                 self.draw_speech_bubble(visual_state["speech"], visual_state.get("speech_alpha", 1.0))
-            elif visual_state.get("thought") and not visual_state.get("hover_card"):
+            elif visual_state.get("thought") and not visual_state.get("status_card"):
                 self.draw_thought_bubble(visual_state["thought"])
 
         # Chat UI overlay
@@ -1770,6 +1780,7 @@ class LittleCatGame:
         self.arcade = None
         self.arcade_rect = None
         self.arcade_close_timer = 0.0
+        self.arcade_joy_timer = 0.0    # > 0 while the little heart of the last hit floats up
 
         # Living on the real desktop: windows to sit on, throws, cursor chasing, gifts
         self.life = None
@@ -1840,6 +1851,8 @@ class LittleCatGame:
         self.hint_timer = 0.0
         self.chatter_timer = 0.0
         self.hover_time = 0.0
+        self.status_card_timer = 0.0      # > 0 while the status card is open
+        self.last_cat_click = None        # (ms, pos) of the previous left click on the cat
         self.last_hover_greet = -999.0
         self.last_input_time = time.time()
         self.young_play_cooldown = 0.0
@@ -1902,6 +1915,9 @@ class LittleCatGame:
                 if event.button == 1 and self.life and self.life.gift_hit(*event.pos):
                     self.open_gift()
                     continue
+
+                if event.button == 1 and self.display.is_point_on_cat(*event.pos):
+                    self.check_double_click(event.pos)
 
                 if event.button == 1 and ALLOW_DRAG:
                     if self.display.is_point_on_cat(*event.pos):
@@ -2778,6 +2794,9 @@ class LittleCatGame:
         folder = os.path.join(DATA_DIR, "arcade")
         return os.path.join(folder, f"{base}.json"), os.path.join(folder, f"{base}_style.json")
 
+    def _arcade_skill_path(self):
+        return self._arcade_paths()[1].replace("_style.json", "_skill.json")
+
     def _arcade_stats(self):
         path, _ = self._arcade_paths()
         try:
@@ -2795,8 +2814,12 @@ class LittleCatGame:
         stats = self._arcade_stats()
         _, style_path = self._arcade_paths()
         self.arcade_imitation = ImitationPolicy.load(style_path)
-        self.arcade = ArcadeSession(mode, games_played=stats["games_played"], imitation=self.arcade_imitation,
-                                    best_ever=stats["best_rally"])
+        learner = LearnedAimPolicy.load(self._arcade_skill_path())
+        if not learner.balls and stats["games_played"]:   # practiced before it could really learn
+            practice(learner, min(10, stats["games_played"]))
+        self.arcade = ArcadeSession(mode, learner=learner, imitation=self.arcade_imitation,
+                                    best_ever=stats["best_rally"],
+                                    level=stats.get("level" if mode == "cat" else "your_level", 1))
         self.arcade_close_timer = 0.0
         # Board (1.5x) above the taskbar, under the cat; the cat sits on its top edge
         d = self.display
@@ -2822,9 +2845,13 @@ class LittleCatGame:
         session = self.arcade
         self.arcade = None
         self.arcade_rect = None
-        if session.pong.hits + session.pong.misses == 0:
+        if session.pong.hits + session.pong.misses + session.pong.blocks_hit == 0:
             return  # closed straight away: nothing to remember
         summary = session.summary()
+        try:
+            session.learner.save(self._arcade_skill_path())
+        except OSError as e:
+            print(f"Could not save the cat's pong skill: {e}")
         stats = self._arcade_stats()
         if session.mode == "cat":
             stats["games_played"] += 1
@@ -2840,6 +2867,7 @@ class LittleCatGame:
             who = "me" if session.mode == "cat" else "you"
             collection.add_album(self.cat, "record", "Pong record", f"rally of {summary['best_rally']} ({who})")
         stats["best_rally"] = max(stats["best_rally"], summary["best_rally"])
+        stats["level" if session.mode == "cat" else "your_level"] = summary["level"]   # next game starts here
         self._best_rally_cache = (None, -999.0, 0)
         path, _ = self._arcade_paths()
         try:
@@ -2850,7 +2878,7 @@ class LittleCatGame:
             pass
         # Feelings + memory: it remembers whether pong was fun (and asks for it later)
         reward = session.reward()
-        self.cat.happiness = min(100, self.cat.happiness + 6 + 2 * min(5, summary["hits"]))
+        self.cat.happiness = min(100, self.cat.happiness + 6)   # each hit was already rewarded as it happened
         self.cat.energy = max(0, self.cat.energy - (10 if session.mode == "cat" else 3))
         self.cat.trust = min(100, self.cat.trust + (6 if session.mode == "you" else 2))
         try:
@@ -2876,7 +2904,26 @@ class LittleCatGame:
         for _ in range(2):                    # pong physics at 60 Hz
             events += session.step(dt / 2, player)
         who = session.mode
+        self.arcade_joy_timer = max(0.0, self.arcade_joy_timer - dt)
         for ev in events:
+            if ev == "hit":                   # the reward: happiness right away (part of its wellbeing)
+                self.cat.happiness = min(100, self.cat.happiness + hit_joy(session.pong.hits))
+                self.arcade_joy_timer = 0.6
+            elif ev == "block":
+                self.cat.happiness = min(100, self.cat.happiness + BLOCK_JOY)
+            elif ev.startswith("catch:"):     # a caught prize helps with what it's for
+                kind = ev.split(":")[1]
+                for need, change in PRIZE_EFFECTS[kind].items():
+                    setattr(self.cat, need, max(0, min(100, getattr(self.cat, need) + change)))
+                self.arcade_joy_timer = 0.6
+                self.say(cat_voice.say(f"arcade_catch_{kind}", self.cat), priority=2, duration=2.0)
+            elif ev == "level":
+                self.cat.happiness = min(100, self.cat.happiness + LEVEL_JOY)
+                self.say(cat_voice.say("arcade_level", self.cat, level=session.pong.level, shape=session.pong.shape),
+                         priority=4, duration=3.0)
+                self.play_sfx("purr")
+                collection.add_album(self.cat, "record", "Blocks level" if who == "cat" else "Your blocks level",
+                                     f"reached level {session.pong.level}")
             if ev == "record":
                 self.say(cat_voice.say("arcade_record", self.cat), priority=3, duration=3.0)
                 self.play_sfx("purr")
@@ -3226,16 +3273,26 @@ class LittleCatGame:
         return (getattr(self, "mouse_seen", False) and not self.dragging and not self.context_menu_active
                 and self.display.is_point_on_cat(*self.mouse_pos))
 
+    def check_double_click(self, pos):
+        """Two quick left clicks on the cat, in the same place, open or close the status card."""
+        now = pygame.time.get_ticks()
+        last, self.last_cat_click = self.last_cat_click, (now, pos)
+        if last and now - last[0] <= DOUBLE_CLICK_MS and math.dist(last[1], pos) <= 8:
+            self.last_cat_click = None    # a third click starts over
+            self.status_card_timer = 0.0 if self.status_card_timer > 0 else STATUS_CARD_SECONDS
+
     def update_voice(self):
-        """Speech, thoughts, hover card and gentle chatter - one calm channel."""
+        """Speech, thoughts, greetings and gentle chatter - one calm channel."""
         dt = 1 / FPS
         if self.speech and self.speech['expires'] <= self.game_time:
             self.speech = None
 
-        # Hover: show the status card and say hi (not too often)
+        self.status_card_timer = max(0.0, self.status_card_timer - dt)
+
+        # Hover: just say hi (not too often)
         if self.is_hovering_cat():
             self.hover_time += dt
-            if self.hover_time >= HOVER_CARD_DELAY and self.game_time - self.last_hover_greet > 40:
+            if self.hover_time >= HOVER_GREET_DELAY and self.game_time - self.last_hover_greet > 40:
                 self.last_hover_greet = self.game_time
                 kind = "hover_sleepy" if self.current_action == "sleep" else "hover"
                 self.say(cat_voice.say(kind, self.cat), priority=2, duration=2.5)
@@ -3486,6 +3543,7 @@ class LittleCatGame:
                 "jump_progress": self.jump_progress,
                 "gift": self.life.gift if self.life else None,
                 "arcade": (self.arcade, self.arcade_rect) if self.arcade else None,
+                "joy": self.arcade_joy_timer if self.arcade else 0.0,
                 "show_stats": self.show_stats_panel,
                 "speech": self.speech['text'] if self.speech else None,
                 "speech_alpha": min(1.0, (self.game_time - self.speech['born']) / 0.2) if self.speech else 1.0,
@@ -3495,7 +3553,7 @@ class LittleCatGame:
                 "focus_left": self.companion.focus_left() if self.companion else 0,
                 "visitor": self.visitor_visual(),
                 "album": self.album_lines() if self.album_timer > 0 else None,
-                "hover_card": self.hover_time >= HOVER_CARD_DELAY,
+                "status_card": self.status_card_timer > 0 and not self.context_menu_active,
                 "health": cat_voice.wellbeing(cat_status),
                 "chat_active": self.chat_active,
                 "chat_response": self.chat_response,

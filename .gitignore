@@ -37,8 +37,8 @@ env/
 *~
 
 # Project specific
-data/cat_brain.json
-data/screen_agent.json
+# Saved cats and progress (created by the game)
+data/**/*.json
 
 # OS
 .DS_Store

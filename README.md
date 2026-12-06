@@ -84,7 +84,7 @@ The cat keeps you company while you work. It only knows **when** you use the PC,
 - **Away and back:** after 5 minutes without input the cat takes a nap, and its needs slow down so it's never starving when you come back. It says hi once when you return.
 - **Focus (pomodoro):** right-click the cat → **🎯 Focus 25 min**. The cat curls up in a corner and stays completely silent. When the time is up it cheers, your bond grows, and it suggests a break.
 - **Typing paws:** while you type a lot, a playful cat taps its paws along (Bongo-Cat style). A calm or tired cat just sits next to you.
-- **Time together:** hours spent together are saved with the cat and shown on its hover card and in Stats.
+- **Time together:** hours spent together are saved with the cat and shown on its status card (double-click the cat) and in Stats.
 
 Each of these can be turned off in [src/config.py](src/config.py): `PRESENCE`, `AWAY_AFTER_SECONDS`, `FOCUS_MINUTES` and `TYPING_RHYTHM`.
 
@@ -119,9 +119,9 @@ LittleCat can play paddle games (Pong / Breakout style) by **looking at the scre
 - **Prediction:** it simulates the ball's wall bounces and waits where it will land, instead of chasing it.
 - **Safe controls:** keys are held without blocking and only sent while the game window is in front. **Ctrl+Alt+P** stops it from anywhere.
 - **One JSON profile per game** in [src/screen_agent/profiles/](src/screen_agent/profiles/).
-- **The cat's arcade:** right-click the cat, then **Play**, then:
-  - **🕹️ Watch me play:** the cat plays Pong on your desktop and gets better with practice.
-  - **🎮 Teach me:** you play with the arrow keys. After 3 games the cat plays *like you*.
+- **The cat's arcade:** Pong with blocks to knock down. Clear them all to reach the next level, where only their shape changes (wall, pyramid, heart, checkers, fish, diamond, paw, cat). Blocks with a light dot drop a prize: fish feeds the cat, yarn gives it energy and hearts make it happy. The next game starts at the level you reached. Right-click the cat, then **Play**, then:
+  - **🕹️ Watch me play:** the cat plays on your desktop and learns from every ball: where it really landed, and whether it hit it. Each hit makes it happier right away; misses never hurt it.
+  - **🎮 Teach me:** you play with the arrow keys. It learns from watching your balls, and after 3 games it can play *like you*. It keeps whichever style earns more points.
 
 **Quick start:**
 ```bash
