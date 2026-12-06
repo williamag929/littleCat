@@ -364,3 +364,16 @@ def floor_y_at(monitor_list: List[dict], x: float, default: float) -> float:
         if left <= x < right:
             return m["work"][3]
     return default
+
+
+# --------------------------------------------------------------------------
+# Linux (Hyprland): same functions, different source. Windows never gets here.
+# --------------------------------------------------------------------------
+
+if sys.platform.startswith("linux"):
+    import desktop_linux as _linux
+
+    if _linux.available():
+        from desktop_linux import (available, client_origin, cursor_pos, idle_seconds,  # noqa: F811
+                                   last_input_tick, left_button_down, list_windows, monitors,
+                                   virtual_screen, window_rect)

@@ -68,6 +68,15 @@ The **Senior UI Agent** enhances your gaming experience with intelligent, contex
 
 **See [UI_AGENT_GUIDE.md](UI_AGENT_GUIDE.md) for complete UI agent documentation!**
 
+## 🐧 Linux
+
+`python src/game.py` shows the same transparent desktop cat as on Windows. The Linux code lives in [src/desktop_linux.py](src/desktop_linux.py) and is never loaded on Windows.
+
+- **Hyprland (0.55+, Lua config):** everything below works, including window perching, cursor chasing and presence. Needs XWayland.
+- **Other desktops:** the transparent overlay needs X11 or XWayland; window perching, cursor chasing and presence are off.
+- **No X11/XWayland:** the game opens in a normal window.
+- **Emoji:** install Noto Color Emoji (`noto-fonts-emoji` on Arch).
+
 ## 💼 Work Companion
 
 The cat keeps you company while you work. It only knows **when** you use the PC, never **what** you do: no keys are read and no screenshots are taken.

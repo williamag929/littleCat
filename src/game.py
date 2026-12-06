@@ -40,6 +40,12 @@ try:
 except ImportError:
     create_chat_agent = None
 
+# Linux: transparent overlay window (None on Windows, which uses the color key below)
+LINUX_OVERLAY = None
+if sys.platform.startswith("linux"):
+    import desktop_linux
+    LINUX_OVERLAY = desktop_linux.create_overlay()   # must run before pygame.init()
+
 # Initialize Pygame
 pygame.init()
 
@@ -127,6 +133,8 @@ SPRITE_SCALE = 3
 
 # Desktop overlay mode
 DESKTOP_OVERLAY = True
+if sys.platform.startswith("linux") and not LINUX_OVERLAY and not os.environ.get("SDL_VIDEODRIVER"):
+    DESKTOP_OVERLAY = False  # no X11/XWayland, so no transparency: use a normal window
 OVERLAY_ALWAYS_ON_TOP = True
 SHOW_UI = False if DESKTOP_OVERLAY else True
 ALLOW_DRAG = True
@@ -208,6 +216,8 @@ class GameDisplay:
             self.window_height = WINDOW_HEIGHT
             flags = 0
 
+        if LINUX_OVERLAY and DESKTOP_OVERLAY:
+            LINUX_OVERLAY.before_window()
         self.screen = pygame.display.set_mode((self.window_width, self.window_height), flags)
         pygame.display.set_caption("Little Cat - AI Pet Learning Game")
         self.clock = pygame.time.Clock()
@@ -219,6 +229,9 @@ class GameDisplay:
         emoji_path = pygame.font.match_font("segoeuiemoji") or pygame.font.match_font("notocoloremoji")
         self.font_speech = pygame.font.Font(emoji_path, 17) if emoji_path else self.font_small
         self.font_speech_small = pygame.font.Font(emoji_path, 14) if emoji_path else self.font_tiny
+        if sys.platform.startswith("linux"):
+            self.font_speech = desktop_linux.speech_font(17) or self.font_speech
+            self.font_speech_small = desktop_linux.speech_font(14) or self.font_speech_small
         self.speech_cache = {}
         self.label_cache = {}
         self.instruction_surfaces = None  # Cache for static instruction text
@@ -254,6 +267,8 @@ class GameDisplay:
         self.init_item_sprites()
 
         # Apply overlay styles (Windows only, optional)
+        if LINUX_OVERLAY and DESKTOP_OVERLAY:
+            LINUX_OVERLAY.after_window()
         self.apply_overlay_styles(CLICK_THROUGH)
 
     def apply_overlay_styles(self, click_through=False):
@@ -293,7 +308,10 @@ class GameDisplay:
             pass
 
     def set_click_through(self, enabled):
-        """Enable/disable click-through (Windows only)."""
+        """Enable/disable click-through."""
+        if LINUX_OVERLAY:
+            LINUX_OVERLAY.click_through = enabled
+            return
         try:
             import ctypes
             hwnd = pygame.display.get_wm_info().get("window")
@@ -1462,7 +1480,7 @@ class GameDisplay:
     def render(self, cat_status, current_action, show_toy_menu=False, context_menu=None, overlay_labels=None, visual_state=None, ui_agent=None):
         """Render complete game frame."""
         if DESKTOP_OVERLAY and TRANSPARENT_BACKGROUND:
-            self.screen.fill(TRANSPARENT_COLOR)
+            self.screen.fill((0, 0, 0, 0) if LINUX_OVERLAY else TRANSPARENT_COLOR)
         else:
             self.screen.fill(WHITE)
         
@@ -1532,7 +1550,10 @@ class GameDisplay:
                 self.animation_frame
             )
         
-        pygame.display.flip()
+        if LINUX_OVERLAY and DESKTOP_OVERLAY:
+            LINUX_OVERLAY.present(self.screen)
+        else:
+            pygame.display.flip()
 
     @staticmethod
     def _auto_outline(surf, color=(74, 44, 33)):
